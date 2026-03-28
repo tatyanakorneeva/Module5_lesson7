@@ -8,11 +8,33 @@
 4. Интерактивный цикл общения с пользователем
 """
 
+import json
 import os
+from typing import Any, Dict, Optional
+
 from dotenv import load_dotenv
 from embeddings import EmbeddingStore, get_sample_documents
 from rag import RAGAssistant
 from cache import ResponseCache
+
+
+def load_metadata_filter_from_env() -> Optional[Dict[str, Any]]:
+    """Читает RAG_METADATA_FILTER из .env: JSON-объект фильтра ChromaDB where."""
+    raw = os.getenv("RAG_METADATA_FILTER", "").strip()
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        print(
+            "⚠️  RAG_METADATA_FILTER должен быть JSON-объектом. "
+            "Фильтр метаданных отключён."
+        )
+        return None
+    if not isinstance(parsed, dict):
+        print("⚠️  RAG_METADATA_FILTER должен быть JSON-объектом {...}. Фильтр отключён.")
+        return None
+    return parsed
 
 
 def initialize_system():
@@ -73,7 +95,12 @@ def initialize_system():
     return embedding_store, rag_assistant, cache
 
 
-def answer_question(query: str, rag_assistant: RAGAssistant, cache: ResponseCache) -> str:
+def answer_question(
+    query: str,
+    rag_assistant: RAGAssistant,
+    cache: ResponseCache,
+    metadata_filter: Optional[Dict[str, Any]] = None,
+) -> str:
     """
     Отвечает на вопрос пользователя с использованием кеша и RAG.
     
@@ -97,7 +124,7 @@ def answer_question(query: str, rag_assistant: RAGAssistant, cache: ResponseCach
     
     # Шаг 1: Проверяем кеш
     print("\n[Шаг 1] Проверка кеша...")
-    cached_answer = cache.get(query)
+    cached_answer = cache.get(query, metadata_filter=metadata_filter)
     
     if cached_answer:
         # Ответ найден в кеше - возвращаем его
@@ -113,13 +140,14 @@ def answer_question(query: str, rag_assistant: RAGAssistant, cache: ResponseCach
     try:
         answer, search_results = rag_assistant.generate_response(
             query=query,
-            top_k=3,
-            verbose=True
+            top_k=7,
+            verbose=True,
+            where=metadata_filter,
         )
         
         # Шаг 3: Сохраняем ответ в кеш
         print("\n[Шаг 3] Сохранение ответа в кеш...")
-        cache.set(query, answer)
+        cache.set(query, answer, metadata_filter=metadata_filter)
         
         # Выводим финальный ответ
         print("\n💡 ОТВЕТ:")
@@ -135,7 +163,11 @@ def answer_question(query: str, rag_assistant: RAGAssistant, cache: ResponseCach
         return error_msg
 
 
-def interactive_mode(rag_assistant: RAGAssistant, cache: ResponseCache):
+def interactive_mode(
+    rag_assistant: RAGAssistant,
+    cache: ResponseCache,
+    metadata_filter: Optional[Dict[str, Any]] = None,
+):
     """
     Интерактивный режим общения с ассистентом.
     
@@ -151,6 +183,8 @@ def interactive_mode(rag_assistant: RAGAssistant, cache: ResponseCache):
     print("  • cache - показать информацию о кеше")
     print("  • clear_cache - очистить кеш")
     print("  • stats - показать статистику системы")
+    if metadata_filter:
+        print(f"  • активный фильтр метаданных: {metadata_filter}")
     print()
     
     while True:
@@ -181,7 +215,9 @@ def interactive_mode(rag_assistant: RAGAssistant, cache: ResponseCache):
                 continue
             
             # Обрабатываем вопрос пользователя
-            answer_question(user_input, rag_assistant, cache)
+            answer_question(
+                user_input, rag_assistant, cache, metadata_filter=metadata_filter
+            )
             
         except KeyboardInterrupt:
             print("\n\n👋 Прервано пользователем. До свидания!")
@@ -190,7 +226,11 @@ def interactive_mode(rag_assistant: RAGAssistant, cache: ResponseCache):
             print(f"\n❌ Ошибка: {str(e)}")
 
 
-def demo_mode(rag_assistant: RAGAssistant, cache: ResponseCache):
+def demo_mode(
+    rag_assistant: RAGAssistant,
+    cache: ResponseCache,
+    metadata_filter: Optional[Dict[str, Any]] = None,
+):
     """
     Демонстрационный режим с заранее заготовленными вопросами.
     
@@ -215,7 +255,9 @@ def demo_mode(rag_assistant: RAGAssistant, cache: ResponseCache):
         print(f"ВОПРОС {i} из {len(demo_questions)}")
         print(f"{'#' * 70}")
         
-        answer_question(question, rag_assistant, cache)
+        answer_question(
+            question, rag_assistant, cache, metadata_filter=metadata_filter
+        )
         
         # Пауза между вопросами (кроме последнего)
         if i < len(demo_questions):
@@ -233,6 +275,13 @@ def main():
     try:
         # Инициализируем систему
         embedding_store, rag_assistant, cache = initialize_system()
+        metadata_filter = load_metadata_filter_from_env()
+        if metadata_filter:
+            print(f"\n🔎 Включён фильтр метаданных поиска: {metadata_filter}")
+            print(
+                "   (чанки без этих полей в метаданных не попадут в выдачу; "
+                "после смены примеров удалите папку chroma_db для переиндексации.)"
+            )
         
         # Выбор режима работы
         print("\n" + "=" * 70)
@@ -245,15 +294,17 @@ def main():
         mode = input("Выберите режим (1 или 2, по умолчанию 1): ").strip()
         
         if mode == '2':
-            demo_mode(rag_assistant, cache)
+            demo_mode(rag_assistant, cache, metadata_filter=metadata_filter)
             
             # Предложить перейти в интерактивный режим
             print("\n" + "=" * 70)
             continue_interactive = input("\nПерейти в интерактивный режим? (y/n): ").strip().lower()
             if continue_interactive in ['y', 'yes', 'д', 'да', '']:
-                interactive_mode(rag_assistant, cache)
+                interactive_mode(
+                    rag_assistant, cache, metadata_filter=metadata_filter
+                )
         else:
-            interactive_mode(rag_assistant, cache)
+            interactive_mode(rag_assistant, cache, metadata_filter=metadata_filter)
         
     except Exception as e:
         print(f"\n❌ Критическая ошибка: {str(e)}")

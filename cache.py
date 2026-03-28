@@ -7,7 +7,7 @@
 
 import hashlib
 import json
-from typing import Optional
+from typing import Any, Dict, Optional
 from pathlib import Path
 
 
@@ -32,36 +32,47 @@ class ResponseCache:
         # Загружаем существующий кеш, если файл есть
         self._load_cache()
     
-    def _get_cache_key(self, query: str) -> str:
+    def _get_cache_key(
+        self, query: str, metadata_filter: Optional[Dict[str, Any]] = None
+    ) -> str:
         """
         Создает уникальный ключ (хеш) для запроса.
         
         Используем SHA-256 для создания стабильного хеша текста.
         Одинаковые запросы всегда дадут одинаковый ключ.
+        Фильтр метаданных включается в ключ, чтобы ответы для разных where не смешивались.
         
         Args:
             query: Пользовательский запрос
+            metadata_filter: Фильтр ChromaDB where (если есть)
             
         Returns:
             Хеш-строка для использования как ключ кеша
         """
         # Нормализуем запрос: убираем лишние пробелы и приводим к нижнему регистру
         normalized_query = " ".join(query.lower().split())
+        if metadata_filter:
+            normalized_query += "|" + json.dumps(
+                metadata_filter, sort_keys=True, ensure_ascii=False
+            )
         
         # Создаем SHA-256 хеш
         return hashlib.sha256(normalized_query.encode('utf-8')).hexdigest()
     
-    def get(self, query: str) -> Optional[str]:
+    def get(
+        self, query: str, metadata_filter: Optional[Dict[str, Any]] = None
+    ) -> Optional[str]:
         """
         Получает ответ из кеша, если он есть.
         
         Args:
             query: Пользовательский запрос
+            metadata_filter: Тот же фильтр метаданных, что и при RAG-поиске
             
         Returns:
             Закешированный ответ или None, если ответа нет в кеше
         """
-        cache_key = self._get_cache_key(query)
+        cache_key = self._get_cache_key(query, metadata_filter)
         
         if cache_key in self.cache:
             print(f"✓ Найден ответ в кеше для запроса: '{query[:50]}...'")
@@ -70,15 +81,21 @@ class ResponseCache:
         print(f"✗ Ответ не найден в кеше, выполняем RAG поиск...")
         return None
     
-    def set(self, query: str, response: str) -> None:
+    def set(
+        self,
+        query: str,
+        response: str,
+        metadata_filter: Optional[Dict[str, Any]] = None,
+    ) -> None:
         """
         Сохраняет ответ в кеш.
         
         Args:
             query: Пользовательский запрос
             response: Ответ от LLM
+            metadata_filter: Фильтр метаданных (должен совпадать с get)
         """
-        cache_key = self._get_cache_key(query)
+        cache_key = self._get_cache_key(query, metadata_filter)
         self.cache[cache_key] = response
         
         # Автоматически сохраняем кеш на диск после каждого добавления

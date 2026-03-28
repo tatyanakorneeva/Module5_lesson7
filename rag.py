@@ -5,7 +5,7 @@ RAG объединяет поиск релевантной информации 
 для создания более точных и информативных ответов на вопросы пользователя.
 """
 
-from typing import List, Tuple, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from openai import OpenAI
 import os
 
@@ -103,7 +103,8 @@ class RAGAssistant:
         self, 
         query: str, 
         top_k: int = 3,
-        verbose: bool = True
+        verbose: bool = True,
+        where: Optional[Dict[str, Any]] = None,
     ) -> Tuple[str, List[Tuple[str, str, float]]]:
         """
         Генерирует ответ на запрос пользователя используя RAG.
@@ -118,15 +119,17 @@ class RAGAssistant:
             query: Запрос пользователя
             top_k: Количество документов для поиска
             verbose: Выводить ли детальную информацию о процессе
+            where: Фильтр метаданных ChromaDB при поиске (как в EmbeddingStore.search)
             
         Returns:
             Кортеж (ответ_llm, список_найденных_документов)
         """
         # Шаг 1: Поиск релевантных документов в векторной базе
         if verbose:
-            print(f"\n🔍 Поиск релевантных документов (top_k={top_k})...")
+            filter_info = f", where={where}" if where else ""
+            print(f"\n🔍 Поиск релевантных документов (top_k={top_k}{filter_info})...")
         
-        search_results = self.embedding_store.search(query, top_k=top_k)
+        search_results = self.embedding_store.search(query, top_k=top_k, where=where)
         
         if verbose and search_results:
             print(f"\n📚 Найдено {len(search_results)} релевантных фрагментов:")
@@ -171,16 +174,19 @@ class RAGAssistant:
             print(f"❌ {error_message}")
             return error_message, search_results
     
-    def simple_response(self, query: str) -> str:
+    def simple_response(
+        self, query: str, where: Optional[Dict[str, Any]] = None
+    ) -> str:
         """
         Упрощенная версия generate_response, возвращающая только текст ответа.
         
         Args:
             query: Запрос пользователя
+            where: Опциональный фильтр метаданных для поиска
             
         Returns:
             Ответ LLM
         """
-        answer, _ = self.generate_response(query, verbose=False)
+        answer, _ = self.generate_response(query, verbose=False, where=where)
         return answer
 

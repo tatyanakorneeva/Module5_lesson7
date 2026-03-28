@@ -8,7 +8,7 @@
 import chromadb
 from chromadb.config import Settings
 from openai import OpenAI
-from typing import List, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 import os
 
 
@@ -121,7 +121,10 @@ class EmbeddingStore:
             print(f"❌ Ошибка при создании эмбеддингов: {str(e)}")
             raise
     
-    def add_documents(self, documents: List[Tuple[str, str]]) -> None:
+    def add_documents(
+        self,
+        documents: List[Union[Tuple[str, str], Tuple[str, str, Dict[str, Any]]]],
+    ) -> None:
         """
         Добавляет документы в векторное хранилище.
         
@@ -129,7 +132,9 @@ class EmbeddingStore:
         эмбеддинг через OpenAI API, и все сохраняется в ChromaDB.
         
         Args:
-            documents: Список кортежей (название_документа, текст_документа)
+            documents: Список кортежей (название, текст) или (название, текст, метаданные).
+                Дополнительный словарь метаданных (строки, числа, bool) попадает в каждый чанк
+                и может использоваться в фильтре where при поиске.
         """
         all_chunks = []
         all_metadatas = []
@@ -139,7 +144,13 @@ class EmbeddingStore:
         
         print(f"\nДобавление {len(documents)} документов в ChromaDB...")
         
-        for doc_name, doc_text in documents:
+        for item in documents:
+            if len(item) == 3:
+                doc_name, doc_text, extra_meta = item
+                extra = dict(extra_meta)
+            else:
+                doc_name, doc_text = item
+                extra = {}
             # Разбиваем документ на чанки
             chunks = self._create_chunks(doc_text)
             
@@ -149,7 +160,8 @@ class EmbeddingStore:
                 all_chunks.append(chunk)
                 all_metadatas.append({
                     "source": doc_name,
-                    "chunk_length": len(chunk)
+                    "chunk_length": len(chunk),
+                    **extra,
                 })
                 all_ids.append(f"chunk_{chunk_id}")
                 chunk_id += 1
@@ -180,7 +192,12 @@ class EmbeddingStore:
         
         print(f"✓ Добавлено {len(all_chunks)} чанков. Всего в базе: {self.collection.count()}")
     
-    def search(self, query: str, top_k: int = 3) -> List[Tuple[str, str, float]]:
+    def search(
+        self,
+        query: str,
+        top_k: int = 3,
+        where: Optional[Dict[str, Any]] = None,
+    ) -> List[Tuple[str, str, float]]:
         """
         Выполняет семантический поиск по векторному хранилищу.
         
@@ -189,6 +206,7 @@ class EmbeddingStore:
         Args:
             query: Поисковый запрос пользователя
             top_k: Количество результатов для возврата
+            where: Фильтр метаданных ChromaDB (синтаксис where), например {"category": "ml"}
             
         Returns:
             Список кортежей (текст_чанка, источник, расстояние)
@@ -203,11 +221,14 @@ class EmbeddingStore:
         query_embeddings = self._create_embeddings([query])
         query_embedding = query_embeddings[0]
         
-        # Выполняем поиск в ChromaDB
-        results = self.collection.query(
-            query_embeddings=[query_embedding],
-            n_results=min(top_k, self.collection.count())
-        )
+        # Выполняем поиск в ChromaDB (where — фильтр по метаданным чанков)
+        query_kwargs: Dict[str, Any] = {
+            "query_embeddings": [query_embedding],
+            "n_results": min(top_k, self.collection.count()),
+        }
+        if where is not None:
+            query_kwargs["where"] = where
+        results = self.collection.query(**query_kwargs)
         
         # Форматируем результаты
         formatted_results = []
@@ -235,14 +256,15 @@ class EmbeddingStore:
         print("✓ Коллекция очищена")
 
 
-def get_sample_documents() -> List[Tuple[str, str]]:
+def get_sample_documents() -> List[Union[Tuple[str, str], Tuple[str, str, Dict[str, Any]]]]:
     """
     Возвращает примеры документов для демонстрации RAG.
     
     В реальном проекте документы загружались бы из файлов или базы данных.
+    У каждого примера задано поле category для демонстрации фильтра where.
     
     Returns:
-        Список кортежей (название, текст)
+        Список кортежей (название, текст) или (название, текст, метаданные)
     """
     documents = [
         (
@@ -264,7 +286,8 @@ def get_sample_documents() -> List[Tuple[str, str]]:
             
             Python широко используется в веб-разработке, анализе данных, 
             машинном обучении, автоматизации и научных вычислениях.
-            """
+            """,
+            {"category": "programming"},
         ),
         (
             "Машинное обучение и AI",
@@ -292,7 +315,8 @@ def get_sample_documents() -> List[Tuple[str, str]]:
             качество ответов языковых моделей, дополняя их внешними знаниями из 
             базы данных. Это позволяет модели давать более точные и актуальные 
             ответы, основанные на конкретных документах.
-            """
+            """,
+            {"category": "ml"},
         ),
         (
             "Векторные базы данных",
@@ -323,8 +347,9 @@ def get_sample_documents() -> List[Tuple[str, str]]:
             text-embedding-3-small и text-embedding-3-large. Эти модели создают 
             высококачественные векторные представления текста, которые отлично 
             работают для семантического поиска в различных языках, включая русский.
-            """
-        )
+            """,
+            {"category": "databases"},
+        ),
     ]
     
     return documents
